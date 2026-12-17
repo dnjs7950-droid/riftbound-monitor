@@ -2,7 +2,7 @@
 """리프트바운드 대회 감시 스크립트.
 
 playriftbound.com 이벤트 페이지가 쓰는 공개 API(CompeteTournamentSearch)를 주기적으로
-조회해서, 새로 올라온 대회나 자리가 난 대회를 알려줍니다.
+조회해서, 새로 등록된 대회를 알려줍니다.
 신청 자체는 Riot 계정 로그인이 필요하므로, 알림의 링크를 눌러 직접 신청합니다.
 
 사용 예:
@@ -210,11 +210,9 @@ def run_once(a, state):
         prev = state.get(e["id"])
         if prev is None and not first_run:
             alerts.append((fmt(e, "새 대회"), e["url"]))
-        elif prev is not None and not prev["open"] and e["open"]:
-            alerts.append((fmt(e, "자리 남"), e["url"]))
         state[e["id"]] = {"open": e["open"]}
     if first_run:
-        print(f"현재 조건에 맞는 대회 {len(events)}개 (다음 조회부터 변경 사항을 알림)")
+        print(f"현재 조건에 맞는 대회 {len(events)}개 (다음 조회부터 새로 등록된 대회를 알림)")
         for e in events:
             print(fmt(e, "신청가능" if e["open"] else "마감"))
     for m, url in alerts:

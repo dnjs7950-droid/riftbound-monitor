@@ -1,7 +1,7 @@
 # Riftbound 대회 알림
 
 [playriftbound.com 이벤트](https://playriftbound.com/ko-KR/events)를 5분마다 확인해서
-**새로 올라온 대회**와 **자리가 난 대회**를 카카오톡(나에게 보내기)이나 Discord로 알려줍니다.
+**새로 등록된 대회**를 카카오톡(나에게 보내기)이나 Discord로 알려줍니다.
 신청은 알림의 링크를 눌러 직접 합니다.
 
 ## 설정
