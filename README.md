@@ -33,7 +33,7 @@ Settings → Secrets and variables → Actions → **New repository secret**
 (PC에 파이썬이 있으면 `python3 riftbound_monitor.py --kakao-login <REST_API_KEY> http://localhost`로도 발급할 수 있습니다.)
 
 ### 3. 검색 조건 (선택)
-Settings → Secrets and variables → Actions → **Variables** 탭에 `MONITOR_ARGS` 추가. 기본값은 `--km 30`(서울시청 기준 30km).
+Settings → Secrets and variables → Actions → **Variables** 탭에 `MONITOR_ARGS` 추가. 기본값은 `--km 100 --pages 10`(서울시청 기준 100km). 범위를 크게 바꿀 때는 워크플로의 cache key(`state-v2-`)도 바꿔야 기존 대회가 한꺼번에 "새 대회"로 알림 오지 않습니다.
 
 예: `--km 20 --type NEXUS_NIGHT --keyword 홍대`  
 다른 기준 위치: `--lat 37.5563 --lng 126.9220 --km 10`
