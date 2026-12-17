@@ -6,17 +6,12 @@
 
 ## 설정
 
-### 1. 카카오 토큰 발급 (내 PC에서 1회)
+### 1. 카카오 앱 만들기
 1. [Kakao Developers](https://developers.kakao.com) → 내 애플리케이션 → 애플리케이션 추가
 2. 앱 키에서 **REST API 키** 복사
 3. 카카오 로그인 활성화, Redirect URI에 `http://localhost` 등록
 4. 동의항목에서 **카카오톡 메시지 전송(talk_message)** 켜기
 5. 플랫폼 → Web에 `https://playriftbound.com` 등록 (메시지 버튼 링크용)
-6. 실행:
-   ```bash
-   python3 riftbound_monitor.py --kakao-login <REST_API_KEY> http://localhost
-   ```
-   마지막에 출력되는 `KAKAO_REST_KEY`, `KAKAO_REFRESH_TOKEN` 값을 메모합니다.
 
 ### 2. 저장소 Secrets 등록
 Settings → Secrets and variables → Actions → **New repository secret**
@@ -24,10 +19,18 @@ Settings → Secrets and variables → Actions → **New repository secret**
 | 이름 | 값 |
 |---|---|
 | `KAKAO_REST_KEY` | REST API 키 |
-| `KAKAO_REFRESH_TOKEN` | 위에서 출력된 refresh token |
-| `GH_PAT` | 이 저장소에 **Secrets: Read and write** 권한만 준 fine-grained 토큰 (카카오 토큰 자동 갱신용) |
+| `GH_PAT` | 이 저장소에 **Secrets: Read and write** 권한만 준 fine-grained 토큰 |
 | `KAKAO_CLIENT_SECRET` | (선택) 카카오 앱에서 Client Secret을 켠 경우 |
 | `DISCORD_WEBHOOK` | (선택) Discord로도 받으려면 |
+
+### 2-1. 카카오 토큰 발급 (브라우저만으로)
+1. 아래 주소의 `REST_API_KEY`를 내 키로 바꿔 브라우저에서 열고 동의합니다.
+   `https://kauth.kakao.com/oauth/authorize?client_id=REST_API_KEY&redirect_uri=http://localhost&response_type=code&scope=talk_message`
+2. "사이트에 연결할 수 없음" 페이지로 이동하면 정상입니다. 주소창의 `code=` 뒤 값을 복사합니다.
+3. 바로(몇 분 안에) Actions → **Kakao setup** → **Run workflow**에 code를 붙여넣고 실행합니다.
+4. 카카오톡 "나와의 채팅"에 연결 메시지가 오면 끝입니다. `KAKAO_REFRESH_TOKEN` Secret은 자동으로 저장됩니다.
+
+(PC에 파이썬이 있으면 `python3 riftbound_monitor.py --kakao-login <REST_API_KEY> http://localhost`로도 발급할 수 있습니다.)
 
 ### 3. 검색 조건 (선택)
 Settings → Secrets and variables → Actions → **Variables** 탭에 `MONITOR_ARGS` 추가. 기본값은 `--km 30`(서울시청 기준 30km).

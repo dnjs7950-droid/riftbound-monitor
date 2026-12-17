@@ -12,7 +12,7 @@ playriftbound.com 이벤트 페이지가 쓰는 공개 API(CompeteTournamentSear
   python3 riftbound_monitor.py --kakao-login <REST_API_KEY> http://localhost   # 카카오 최초 설정
   python3 riftbound_monitor.py --loop 300 --kakao                             # 카카오톡 알림
 """
-import argparse, json, os, sys, time, urllib.parse, urllib.request
+import argparse, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone, timedelta
 
 API = "https://playriftbound.com/api/gql"
@@ -114,6 +114,29 @@ def kakao_login(rest_key, redirect_uri, secret=None):
     print("\nGitHub Actions에서 쓰려면 저장소 Secrets에 아래 값을 넣으세요 (남에게 보여주지 마세요):")
     print(f"  KAKAO_REST_KEY       = {rest_key}")
     print(f"  KAKAO_REFRESH_TOKEN  = {tok['refresh_token']}")
+
+
+def kakao_setup_ci(code, redirect_uri):
+    """GitHub Actions 설정용: code로 토큰을 받아 refresh token은 파일로만 넘기고 테스트 메시지를 보냄."""
+    data = {"grant_type": "authorization_code", "client_id": os.environ["KAKAO_REST_KEY"],
+            "redirect_uri": redirect_uri, "code": code}
+    if os.environ.get("KAKAO_CLIENT_SECRET"):
+        data["client_secret"] = os.environ["KAKAO_CLIENT_SECRET"]
+    try:
+        tok = _post_form("https://kauth.kakao.com/oauth/token", data)
+    except urllib.error.HTTPError as ex:
+        sys.exit(f"토큰 발급 실패 ({ex.code}): {ex.read().decode(errors='replace')}")
+    for k in ("access_token", "refresh_token"):
+        print(f"::add-mask::{tok[k]}")
+    with open(os.environ["RIFTBOUND_NEW_REFRESH_FILE"], "w") as f:
+        f.write(tok["refresh_token"])
+    template = {"object_type": "text", "text": "리프트바운드 대회 알림이 연결됐습니다.",
+                "button_title": "이벤트 보기",
+                "link": {"web_url": "https://playriftbound.com/ko-KR/events",
+                         "mobile_web_url": "https://playriftbound.com/ko-KR/events"}}
+    _post_form("https://kapi.kakao.com/v2/api/talk/memo/default/send",
+               {"template_object": json.dumps(template, ensure_ascii=False)}, tok["access_token"])
+    print("토큰 발급 및 테스트 메시지 전송 완료")
 
 
 def kakao_enabled():
@@ -218,8 +241,11 @@ def main():
                    help="최초 1회 카카오 토큰 발급")
     p.add_argument("--kakao-secret", default=os.environ.get("KAKAO_CLIENT_SECRET"))
     p.add_argument("--kakao-test", action="store_true", help="카카오톡 테스트 메시지 전송")
+    p.add_argument("--kakao-setup-ci", metavar="CODE", help="(Actions 설정용) 인가 코드로 토큰 발급")
     a = p.parse_args()
 
+    if a.kakao_setup_ci:
+        return kakao_setup_ci(a.kakao_setup_ci.strip(), "http://localhost")
     if a.kakao_login:
         return kakao_login(*a.kakao_login, secret=a.kakao_secret)
     if a.kakao is None:

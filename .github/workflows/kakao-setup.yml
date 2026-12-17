@@ -1,0 +1,32 @@
+name: Kakao setup
+
+# 브라우저만으로 카카오 토큰을 발급해 KAKAO_REFRESH_TOKEN Secret에 저장합니다.
+# 먼저 Secrets에 KAKAO_REST_KEY, GH_PAT를 넣어 두세요. 방법은 README 참고.
+on:
+  workflow_dispatch:
+    inputs:
+      code:
+        description: "카카오 동의 후 http://localhost/?code=... 주소의 code 값 (몇 분 안에 만료)"
+        required: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Issue Kakao token
+        env:
+          KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
+          KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
+          RIFTBOUND_NEW_REFRESH_FILE: ${{ runner.temp }}/new_refresh_token
+          CODE: ${{ inputs.code }}
+        run: python3 riftbound_monitor.py --kakao-setup-ci "$CODE"
+      - name: Save KAKAO_REFRESH_TOKEN secret
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::GH_PAT Secret이 없습니다."; exit 1; fi
+          gh secret set KAKAO_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "${{ runner.temp }}/new_refresh_token"
+          rm -f "${{ runner.temp }}/new_refresh_token"
+          echo "KAKAO_REFRESH_TOKEN 저장 완료"
