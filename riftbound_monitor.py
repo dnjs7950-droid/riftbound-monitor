@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""리프트바운드 대회 감시 스크립트.
+
+playriftbound.com 이벤트 페이지가 쓰는 공개 API(CompeteTournamentSearch)를 주기적으로
+조회해서, 새로 올라온 대회나 자리가 난 대회를 알려줍니다.
+신청 자체는 Riot 계정 로그인이 필요하므로, 알림의 링크를 눌러 직접 신청합니다.
+
+사용 예:
+  python3 riftbound_monitor.py                 # 한 번 조회
+  python3 riftbound_monitor.py --loop 300      # 5분마다 감시
+  python3 riftbound_monitor.py --keyword 넥서스 --type NEXUS_NIGHT --free
+  python3 riftbound_monitor.py --kakao-login <REST_API_KEY> http://localhost   # 카카오 최초 설정
+  python3 riftbound_monitor.py --loop 300 --kakao                             # 카카오톡 알림
+"""
+import argparse, json, os, sys, time, urllib.parse, urllib.request
+from datetime import datetime, timezone, timedelta
+
+API = "https://playriftbound.com/api/gql"
+HASH = "868030f676276bec926c740aada7129713d4097f6e2dd7c3a0451c4fb43852eb"
+HEADERS = {
+    "content-type": "application/json",
+    "accept": "application/graphql-response+json,application/json;q=0.9",
+    "apollographql-client-name": "Esports Web",
+    "apollographql-client-version": "89b9141",
+    "accept-language": "ko-KR",
+    "user-agent": "Mozilla/5.0 riftbound-monitor",
+}
+KST = timezone(timedelta(hours=9))
+
+
+def search(lat, lng, km, pages):
+    out, after = [], None
+    start = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for _ in range(pages):
+        v = {"sport": "rb", "first": 50,
+             "filter": {"rb": {"coords": {"latitude": lat, "longitude": lng},
+                               "startDate": start, "distanceMeters": int(km * 1000)}},
+             "sortBy": {"rb": "DATE"}}
+        if after:
+            v["after"] = after
+        q = urllib.parse.urlencode({
+            "operationName": "CompeteTournamentSearch",
+            "variables": json.dumps(v),
+            "extensions": json.dumps({"persistedQuery": {"version": 1, "sha256Hash": HASH}}),
+        })
+        req = urllib.request.Request(f"{API}?{q}", headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            d = json.load(r)
+        if "errors" in d:
+            raise RuntimeError(d["errors"])
+        conn = d["data"]["competeTournamentSearch"]
+        out += [e["node"] for e in conn["edges"]]
+        pi = conn.get("pageInfo") or {}
+        if not conn["edges"] or not pi.get("hasNextPage", len(conn["edges"]) == 50):
+            break
+        after = conn["edges"][-1]["cursor"]
+    return out
+
+
+def summarize(n):
+    t, cfg = n["tournament"], n["tournament"]["config"]
+    reg = sum(c["count"] for c in t.get("registrantCounts") or [] if c["status"] == "REGISTERED")
+    cap = cfg.get("participantCapacity") or 0
+    fee = t.get("entryFee")
+    return {
+        "id": t["id"], "name": t["name"], "store": n["organizer"]["name"],
+        "type": cfg.get("tournamentType"), "format": cfg.get("format"),
+        "starts": datetime.fromisoformat(t["startsAt"].replace("Z", "+00:00")).astimezone(KST).strftime("%m/%d(%a) %H:%M"),
+        "registered": reg, "capacity": cap, "open": cap == 0 or reg < cap,
+        "fee": f'{fee["minorUnits"]:,}{fee["currency"]}' if fee else "무료",
+        "km": round(n.get("distanceMeters", 0) / 1000, 1),
+        "url": f'https://playriftbound.com/ko-KR/events/{t["id"]}',
+    }
+
+
+def matches(e, a):
+    if a.keyword and not any(k in e["name"] or k in e["store"] for k in a.keyword):
+        return False
+    if a.type and e["type"] not in a.type:
+        return False
+    if a.free and e["fee"] != "무료":
+        return False
+    return True
+
+
+KAKAO_FILE = os.environ.get("RIFTBOUND_KAKAO_FILE") or os.path.expanduser("~/.riftbound_kakao.json")
+ERRORS = []
+
+
+def _post_form(url, data, token=None):
+    h = {"content-type": "application/x-www-form-urlencoded;charset=utf-8"}
+    if token:
+        h["authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode(), headers=h)
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.load(r)
+
+
+def kakao_login(rest_key, redirect_uri, secret=None):
+    """최초 1회: 브라우저에서 동의 후 받은 code로 토큰을 발급받아 저장."""
+    print("아래 주소를 브라우저에서 열고 동의한 뒤, 이동된 주소의 code= 값을 붙여넣으세요:")
+    print("https://kauth.kakao.com/oauth/authorize?" + urllib.parse.urlencode(
+        {"client_id": rest_key, "redirect_uri": redirect_uri, "response_type": "code", "scope": "talk_message"}))
+    code = input("code: ").strip()
+    data = {"grant_type": "authorization_code", "client_id": rest_key,
+            "redirect_uri": redirect_uri, "code": code}
+    if secret:
+        data["client_secret"] = secret
+    tok = _post_form("https://kauth.kakao.com/oauth/token", data)
+    tok.update(rest_key=rest_key, client_secret=secret, saved_at=time.time())
+    json.dump(tok, open(KAKAO_FILE, "w"))
+    os.chmod(KAKAO_FILE, 0o600)
+    print(f"저장 완료: {KAKAO_FILE}")
+    print("\nGitHub Actions에서 쓰려면 저장소 Secrets에 아래 값을 넣으세요 (남에게 보여주지 마세요):")
+    print(f"  KAKAO_REST_KEY       = {rest_key}")
+    print(f"  KAKAO_REFRESH_TOKEN  = {tok['refresh_token']}")
+
+
+def kakao_enabled():
+    return os.path.exists(KAKAO_FILE) or bool(os.environ.get("KAKAO_REFRESH_TOKEN"))
+
+
+def _kakao_load():
+    if os.path.exists(KAKAO_FILE):
+        return json.load(open(KAKAO_FILE))
+    if os.environ.get("KAKAO_REFRESH_TOKEN"):  # GitHub Actions: Secrets에서 읽고 매번 새로 발급
+        return {"rest_key": os.environ["KAKAO_REST_KEY"],
+                "refresh_token": os.environ["KAKAO_REFRESH_TOKEN"],
+                "client_secret": os.environ.get("KAKAO_CLIENT_SECRET") or None, "saved_at": 0}
+    raise RuntimeError("카카오 토큰이 없습니다. --kakao-login을 먼저 실행하세요.")
+
+
+def kakao_send(text, url):
+    tok = _kakao_load()
+    # access token은 몇 시간이면 만료되므로 1시간 지나면 refresh token으로 갱신
+    if time.time() - tok.get("saved_at", 0) > 3600:
+        data = {"grant_type": "refresh_token", "client_id": tok["rest_key"],
+                "refresh_token": tok["refresh_token"]}
+        if tok.get("client_secret"):
+            data["client_secret"] = tok["client_secret"]
+        new = _post_form("https://kauth.kakao.com/oauth/token", data)
+        # refresh token은 만료 1개월 전부터 새로 내려옴 -> Actions에서는 파일로 남겨 Secret을 갱신
+        if new.get("refresh_token") and os.environ.get("RIFTBOUND_NEW_REFRESH_FILE"):
+            with open(os.environ["RIFTBOUND_NEW_REFRESH_FILE"], "w") as f:
+                f.write(new["refresh_token"])
+        tok.update(new, saved_at=time.time())
+        with open(KAKAO_FILE, "w") as f:
+            json.dump(tok, f)
+        os.chmod(KAKAO_FILE, 0o600)
+    template = {"object_type": "text", "text": text[:200], "button_title": "신청하러 가기",
+                "link": {"web_url": url, "mobile_web_url": url}}
+    _post_form("https://kapi.kakao.com/v2/api/talk/memo/default/send",
+               {"template_object": json.dumps(template, ensure_ascii=False)}, tok["access_token"])
+
+
+def notify(msg, a, url=None):
+    print(msg, flush=True)
+    for name, on, fn in (
+        ("카카오톡", a.kakao, lambda: kakao_send(msg, url or "https://playriftbound.com/ko-KR/events")),
+        ("Discord", a.discord_webhook, lambda: urllib.request.urlopen(urllib.request.Request(
+            a.discord_webhook, data=json.dumps({"content": msg[:1900]}).encode(),
+            headers={"content-type": "application/json", "user-agent": "riftbound-monitor"}), timeout=15)),
+        ("ntfy", a.ntfy_topic, lambda: urllib.request.urlopen(urllib.request.Request(
+            f"https://ntfy.sh/{a.ntfy_topic}", data=msg.encode(), headers={"Title": "Riftbound"}), timeout=15)),
+    ):
+        if not on:
+            continue
+        try:
+            fn()
+        except Exception as ex:
+            ERRORS.append(f"{name} 전송 실패: {ex}")
+            print(ERRORS[-1], file=sys.stderr)
+
+
+def fmt(e, tag):
+    return (f'[{tag}] {e["starts"]} | {e["name"]}\n'
+            f'  {e["store"]} ({e["km"]}km) · {e["type"]}/{e["format"]} · {e["fee"]} · '
+            f'{e["registered"]}/{e["capacity"]}명\n  {e["url"]}')
+
+
+def run_once(a, state):
+    events = [summarize(n) for n in search(a.lat, a.lng, a.km, a.pages)]
+    events = [e for e in events if matches(e, a)]
+    first_run = not state
+    alerts = []
+    for e in events:
+        prev = state.get(e["id"])
+        if prev is None and not first_run:
+            alerts.append((fmt(e, "새 대회"), e["url"]))
+        elif prev is not None and not prev["open"] and e["open"]:
+            alerts.append((fmt(e, "자리 남"), e["url"]))
+        state[e["id"]] = {"open": e["open"]}
+    if first_run:
+        print(f"현재 조건에 맞는 대회 {len(events)}개 (다음 조회부터 변경 사항을 알림)")
+        for e in events:
+            print(fmt(e, "신청가능" if e["open"] else "마감"))
+    for m, url in alerts:
+        notify(m, a, url)
+    return state
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--lat", type=float, default=37.5665)
+    p.add_argument("--lng", type=float, default=126.978)
+    p.add_argument("--km", type=float, default=30)
+    p.add_argument("--pages", type=int, default=4)
+    p.add_argument("--keyword", action="append", help="대회명/매장명 포함 단어 (여러 번 지정 가능)")
+    p.add_argument("--type", action="append", help="NEXUS_NIGHT, PRE_RIFT, ... (여러 번 지정 가능)")
+    p.add_argument("--free", action="store_true")
+    p.add_argument("--loop", type=int, default=0, help="N초마다 반복 (0이면 한 번)")
+    p.add_argument("--state", default=os.path.expanduser("~/.riftbound_monitor.json"))
+    p.add_argument("--discord-webhook", default=os.environ.get("DISCORD_WEBHOOK"))
+    p.add_argument("--ntfy-topic", default=os.environ.get("NTFY_TOPIC"))
+    p.add_argument("--kakao", action="store_true", default=None,
+                   help="카카오톡 나에게 보내기로 알림 (토큰이 있으면 자동으로 켜짐)")
+    p.add_argument("--kakao-login", nargs=2, metavar=("REST_API_KEY", "REDIRECT_URI"),
+                   help="최초 1회 카카오 토큰 발급")
+    p.add_argument("--kakao-secret", default=os.environ.get("KAKAO_CLIENT_SECRET"))
+    p.add_argument("--kakao-test", action="store_true", help="카카오톡 테스트 메시지 전송")
+    a = p.parse_args()
+
+    if a.kakao_login:
+        return kakao_login(*a.kakao_login, secret=a.kakao_secret)
+    if a.kakao is None:
+        a.kakao = kakao_enabled()
+    if a.kakao_test:
+        return kakao_send("리프트바운드 대회 알림 테스트입니다.", "https://playriftbound.com/ko-KR/events")
+
+    state = json.load(open(a.state)) if os.path.exists(a.state) else {}
+    while True:
+        try:
+            state = run_once(a, state)
+            json.dump(state, open(a.state, "w"))
+        except Exception as ex:
+            ERRORS.append(f"조회 실패: {ex}")
+            print(ERRORS[-1], file=sys.stderr)
+        if not a.loop:
+            break
+        time.sleep(a.loop)
+    if ERRORS:  # Actions에서는 실패로 표시되어 GitHub가 메일로 알려줌
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+state.json
+*.kakao.json
+new_refresh_token
+__pycache__/

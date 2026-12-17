@@ -1,0 +1,73 @@
+name: Riftbound monitor
+
+on:
+  schedule:
+    # 비공개 저장소: 무료 2,000분/월 안에 들도록 30분마다 (약 1,440분/월).
+    # 공개 저장소로 바꾸면 "*/5 * * * *"(5분마다)로 줄여도 무료입니다.
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write           # 60일 비활성화 방지용 빈 커밋
+
+concurrency:
+  group: riftbound-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore previous state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Check tournaments
+        env:
+          KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
+          KAKAO_REFRESH_TOKEN: ${{ secrets.KAKAO_REFRESH_TOKEN }}
+          KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          RIFTBOUND_KAKAO_FILE: ${{ runner.temp }}/kakao.json
+          RIFTBOUND_NEW_REFRESH_FILE: ${{ runner.temp }}/new_refresh_token
+          # 검색 조건은 저장소 Variables의 MONITOR_ARGS로 바꿀 수 있음 (예: --km 20 --type NEXUS_NIGHT)
+          MONITOR_ARGS: ${{ vars.MONITOR_ARGS || '--km 30' }}
+        run: python3 riftbound_monitor.py --state state.json $MONITOR_ARGS
+
+      - name: Save state
+        if: always() && hashFiles('state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
+
+      - name: Save renewed Kakao refresh token
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          NEW_TOKEN_FILE: ${{ runner.temp }}/new_refresh_token
+        run: |
+          if [ -s "$NEW_TOKEN_FILE" ]; then
+            if [ -z "$GH_TOKEN" ]; then
+              echo "::error::카카오 refresh token이 갱신됐지만 GH_PAT가 없어 저장하지 못했습니다. 한 달 안에 --kakao-login을 다시 하세요."
+              exit 1
+            fi
+            gh secret set KAKAO_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "$NEW_TOKEN_FILE"
+            echo "KAKAO_REFRESH_TOKEN 갱신 완료"
+          fi
+
+      - name: Keep schedule alive
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 50 * 86400 )) ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "keepalive"
+            git push
+          fi
