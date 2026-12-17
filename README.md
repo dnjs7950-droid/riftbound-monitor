@@ -1,6 +1,6 @@
 # Riftbound 대회 알림
 
-[playriftbound.com 이벤트](https://playriftbound.com/ko-KR/events)를 30분마다 확인해서
+[playriftbound.com 이벤트](https://playriftbound.com/ko-KR/events)를 5분마다 확인해서
 **새로 올라온 대회**와 **자리가 난 대회**를 카카오톡(나에게 보내기)이나 Discord로 알려줍니다.
 신청은 알림의 링크를 눌러 직접 합니다.
 
@@ -39,6 +39,7 @@ Settings → Secrets and variables → Actions → **Variables** 탭에 `MONITOR
 Actions 탭 → Riftbound monitor → **Run workflow**. 첫 실행은 현재 목록만 저장하고, 그 다음 실행부터 알림이 옵니다.
 
 ## 참고
-- 비공개 저장소라 무료 실행 시간(월 2,000분) 안에 들도록 30분마다 확인합니다. 저장소를 공개로 바꾸면 `.github/workflows/monitor.yml`의 cron을 `*/5 * * * *`로 줄여도 무료입니다.
-- GitHub의 예약 실행은 몇 분씩 늦어지기도 합니다.
+- 5분 간격은 **공개 저장소에서만 무료**입니다. 비공개로 되돌리면 월 2,000분을 넘으므로 `.github/workflows/monitor.yml`의 cron을 `7,37 * * * *`(30분마다)로 바꾸세요.
+- GitHub의 5분 예약은 실제로 10~20분 간격으로 돌 때가 많습니다.
+- 공개 저장소여도 Secrets 값은 외부에 보이지 않습니다. 토큰을 코드나 이슈에 붙여넣지만 마세요.
 - 사이트가 바뀌어 조회가 실패하면 워크플로가 실패로 표시되고 GitHub가 메일로 알려줍니다.
