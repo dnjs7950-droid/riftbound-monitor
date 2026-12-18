@@ -91,9 +91,18 @@ def _post_form(url, data, token=None):
     h = {"content-type": "application/x-www-form-urlencoded;charset=utf-8"}
     if token:
         h["authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode(), headers=h)
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.load(r)
+    body = urllib.parse.urlencode(data).encode()
+    for attempt in range(3):  # 일시적인 네트워크 오류는 재시도
+        try:
+            req = urllib.request.Request(url, data=body, headers=h)
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.load(r)
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(5 * (attempt + 1))
 
 
 def kakao_login(rest_key, redirect_uri, secret=None):
@@ -177,7 +186,9 @@ def kakao_send(text, url):
 
 
 def notify(msg, a, url=None):
+    """하나 이상의 채널로 전송했으면 True (채널이 없으면 출력만 하고 True)."""
     print(msg, flush=True)
+    tried = delivered = 0
     for name, on, fn in (
         ("카카오톡", a.kakao, lambda: kakao_send(msg, url or "https://playriftbound.com/ko-KR/events")),
         ("Discord", a.discord_webhook, lambda: urllib.request.urlopen(urllib.request.Request(
@@ -188,11 +199,14 @@ def notify(msg, a, url=None):
     ):
         if not on:
             continue
+        tried += 1
         try:
             fn()
+            delivered += 1
         except Exception as ex:
             ERRORS.append(f"{name} 전송 실패: {ex}")
             print(ERRORS[-1], file=sys.stderr)
+    return delivered > 0 or tried == 0
 
 
 def fmt(e, tag):
@@ -205,18 +219,21 @@ def run_once(a, state):
     events = [summarize(n) for n in search(a.lat, a.lng, a.km, a.pages)]
     events = [e for e in events if matches(e, a)]
     first_run = not state
-    alerts = []
-    for e in events:
-        prev = state.get(e["id"])
-        if prev is None and not first_run:
-            alerts.append((fmt(e, "새 대회"), e["url"]))
-        state[e["id"]] = {"open": e["open"]}
     if first_run:
         print(f"현재 조건에 맞는 대회 {len(events)}개 (다음 조회부터 새로 등록된 대회를 알림)")
         for e in events:
             print(fmt(e, "신청가능" if e["open"] else "마감"))
-    for m, url in alerts:
-        notify(m, a, url)
+            state[e["id"]] = {"open": e["open"]}
+        return state
+    new = [e for e in events if e["id"] not in state]
+    print(f"{datetime.now(KST):%m/%d %H:%M} 조회: {len(events)}개 중 새 대회 {len(new)}개", flush=True)
+    for e in events:
+        if e["id"] in state:
+            state[e["id"]] = {"open": e["open"]}
+    for e in new:
+        # 전송에 실패한 대회는 저장하지 않아 다음 조회 때 다시 보냄
+        if notify(fmt(e, "새 대회"), a, e["url"]):
+            state[e["id"]] = {"open": e["open"]}
     return state
 
 
@@ -230,6 +247,7 @@ def main():
     p.add_argument("--type", action="append", help="NEXUS_NIGHT, PRE_RIFT, ... (여러 번 지정 가능)")
     p.add_argument("--free", action="store_true")
     p.add_argument("--loop", type=int, default=0, help="N초마다 반복 (0이면 한 번)")
+    p.add_argument("--duration", type=int, default=0, help="--loop와 함께: 이 시간(초)이 지나면 종료")
     p.add_argument("--state", default=os.path.expanduser("~/.riftbound_monitor.json"))
     p.add_argument("--discord-webhook", default=os.environ.get("DISCORD_WEBHOOK"))
     p.add_argument("--ntfy-topic", default=os.environ.get("NTFY_TOPIC"))
@@ -252,17 +270,22 @@ def main():
         return kakao_send("리프트바운드 대회 알림 테스트입니다.", "https://playriftbound.com/ko-KR/events")
 
     state = json.load(open(a.state)) if os.path.exists(a.state) else {}
+    started = time.time()
     while True:
+        ERRORS.clear()
         try:
             state = run_once(a, state)
-            json.dump(state, open(a.state, "w"))
+            with open(a.state, "w") as f:
+                json.dump(state, f)
         except Exception as ex:
             ERRORS.append(f"조회 실패: {ex}")
             print(ERRORS[-1], file=sys.stderr)
         if not a.loop:
             break
+        if a.duration and time.time() - started + a.loop > a.duration:
+            break
         time.sleep(a.loop)
-    if ERRORS:  # Actions에서는 실패로 표시되어 GitHub가 메일로 알려줌
+    if ERRORS:  # 마지막 조회가 실패하면 Actions에서 실패로 표시되어 GitHub가 메일로 알려줌
         sys.exit(1)
 
 

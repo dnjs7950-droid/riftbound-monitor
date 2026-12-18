@@ -2,9 +2,10 @@ name: Riftbound monitor
 
 on:
   schedule:
-    # 5분마다. 공개 저장소에서만 무료입니다.
-    # 비공개로 되돌리면 무료 2,000분/월을 넘으니 "7,37 * * * *"(30분마다)로 바꾸세요.
-    - cron: "*/5 * * * *"
+    # GitHub 예약 실행은 몇 시간씩 밀리기도 해서, 한 번 실행되면 약 5시간 40분 동안
+    # 그 안에서 5분마다 확인합니다. 매시간 예약을 걸어두면 실행이 끝날 때 대기 중인
+    # 다음 실행이 바로 이어받습니다. (공개 저장소에서만 무료)
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +39,7 @@ jobs:
           RIFTBOUND_NEW_REFRESH_FILE: ${{ runner.temp }}/new_refresh_token
           # 검색 조건은 저장소 Variables의 MONITOR_ARGS로 바꿀 수 있음 (예: --km 20 --type NEXUS_NIGHT)
           MONITOR_ARGS: ${{ vars.MONITOR_ARGS || '--km 100 --pages 10' }}
-        run: python3 riftbound_monitor.py --state state.json $MONITOR_ARGS
+        run: python3 riftbound_monitor.py --state state.json --loop 300 --duration 20400 $MONITOR_ARGS
 
       - name: Save state
         if: always() && hashFiles('state.json') != ''
