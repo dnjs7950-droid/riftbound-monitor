@@ -84,7 +84,8 @@ def matches(e, a):
 
 
 KAKAO_FILE = os.environ.get("RIFTBOUND_KAKAO_FILE") or os.path.expanduser("~/.riftbound_kakao.json")
-ERRORS = []
+ERRORS = []      # 조회 실패, 토큰 오류 등 사람이 봐야 하는 문제
+NET_FAILS = []   # 연결 시간 초과 같은 네트워크 문제 (서버를 바꾸면 해결되는 경우가 많음)
 
 
 def _post_form(url, data, token=None):
@@ -203,9 +204,12 @@ def notify(msg, a, url=None):
         try:
             fn()
             delivered += 1
-        except Exception as ex:
+        except urllib.error.HTTPError as ex:
             ERRORS.append(f"{name} 전송 실패: {ex}")
             print(ERRORS[-1], file=sys.stderr)
+        except Exception as ex:
+            NET_FAILS.append(f"{name} 전송 실패: {ex}")
+            print(NET_FAILS[-1], file=sys.stderr)
     return delivered > 0 or tried == 0
 
 
@@ -271,8 +275,10 @@ def main():
 
     state = json.load(open(a.state)) if os.path.exists(a.state) else {}
     started = time.time()
+    net_fail_rounds = 0
     while True:
         ERRORS.clear()
+        NET_FAILS.clear()
         try:
             state = run_once(a, state)
             with open(a.state, "w") as f:
@@ -280,11 +286,18 @@ def main():
         except Exception as ex:
             ERRORS.append(f"조회 실패: {ex}")
             print(ERRORS[-1], file=sys.stderr)
+        net_fail_rounds = net_fail_rounds + 1 if NET_FAILS else 0
         if not a.loop:
+            break
+        if net_fail_rounds >= 2:
+            # 같은 서버에서 계속 연결이 안 되면 일찍 끝내고 다른 서버가 이어받게 함
+            print("::warning::알림 서버 연결이 계속 시간 초과되어 다른 실행 서버로 넘깁니다.", flush=True)
             break
         if a.duration and time.time() - started + a.loop > a.duration:
             break
         time.sleep(a.loop)
+    if a.loop and os.environ.get("RIFTBOUND_HANDOFF_FILE") and time.time() - started > 240:
+        open(os.environ["RIFTBOUND_HANDOFF_FILE"], "w").close()  # 워크플로가 다음 실행을 바로 시작
     if ERRORS:  # 마지막 조회가 실패하면 Actions에서 실패로 표시되어 GitHub가 메일로 알려줌
         sys.exit(1)
 

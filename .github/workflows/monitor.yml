@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write           # 60일 비활성화 방지용 빈 커밋
+  actions: write            # 실행이 끝나면 다음 실행을 바로 시작
 
 concurrency:
   group: riftbound-monitor
@@ -37,6 +38,7 @@ jobs:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           RIFTBOUND_KAKAO_FILE: ${{ runner.temp }}/kakao.json
           RIFTBOUND_NEW_REFRESH_FILE: ${{ runner.temp }}/new_refresh_token
+          RIFTBOUND_HANDOFF_FILE: handoff
           # 검색 조건은 저장소 Variables의 MONITOR_ARGS로 바꿀 수 있음 (예: --km 20 --type NEXUS_NIGHT)
           MONITOR_ARGS: ${{ vars.MONITOR_ARGS || '--km 100 --pages 10' }}
         run: python3 riftbound_monitor.py --state state.json --loop 300 --duration 20400 $MONITOR_ARGS
@@ -62,6 +64,13 @@ jobs:
             gh secret set KAKAO_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "$NEW_TOKEN_FILE"
             echo "KAKAO_REFRESH_TOKEN 갱신 완료"
           fi
+
+      - name: Start next run
+        # 5분 넘게 돈 실행이 끝나면 다음 실행을 바로 시작 (금방 끝난 실행은 무한 반복을 막기 위해 제외)
+        if: always() && hashFiles('handoff') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run monitor.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
 
       - name: Keep schedule alive
         run: |
