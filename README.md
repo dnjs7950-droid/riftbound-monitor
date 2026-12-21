@@ -32,6 +32,16 @@ Settings → Secrets and variables → Actions → **New repository secret**
 
 (PC에 파이썬이 있으면 `python3 riftbound_monitor.py --kakao-login <REST_API_KEY> http://localhost`로도 발급할 수 있습니다.)
 
+### 2-2. 다른 사람도 카카오톡으로 받기 (최대 10명)
+알림은 각자의 카카오톡 "나와의 채팅"으로 갑니다. 자리 1번은 본인, 초대하는 사람은 2번부터 씁니다.
+1. 초대할 사람에게 위 2-1의 동의 주소(`REST_API_KEY`를 내 키로 바꾼 것)를 보냅니다.
+2. 그 사람이 동의한 뒤 이동된 `http://localhost/?code=...` 주소를 바로 보내달라고 합니다 (몇 분 안에 만료).
+3. Actions → **Kakao setup** → **Run workflow**에서 **자리 번호**(2, 3, ...)를 고르고 code를 붙여넣어 실행합니다.
+4. 그 사람 카카오톡에 연결 메시지가 오면 끝입니다. 다음 감시 실행부터 알림을 받습니다.
+
+누가 몇 번인지는 따로 적어 두세요. 빼려면 Settings → Secrets에서 그 번호의 `KAKAO_REFRESH_TOKEN_번호`를 지웁니다.
+같은 번호로 다시 등록하면 그 자리의 사람이 바뀝니다.
+
 ### 3. 검색 조건 (선택)
 Settings → Secrets and variables → Actions → **Variables** 탭에 `MONITOR_ARGS` 추가. 기본값은 `--km 100 --pages 10`(서울시청 기준 100km). 범위를 크게 바꿀 때는 워크플로의 cache key(`state-v2-`)도 바꿔야 기존 대회가 한꺼번에 "새 대회"로 알림 오지 않습니다.
 

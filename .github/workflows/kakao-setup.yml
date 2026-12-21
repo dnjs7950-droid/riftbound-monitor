@@ -1,10 +1,17 @@
 name: Kakao setup
 
-# 브라우저만으로 카카오 토큰을 발급해 KAKAO_REFRESH_TOKEN Secret에 저장합니다.
+# 브라우저만으로 카카오 토큰을 발급해 Secret에 저장합니다.
+# 자리 1번은 저장소 주인, 함께 받는 사람은 2~10번 (KAKAO_REFRESH_TOKEN_2 ...).
 # 먼저 Secrets에 KAKAO_REST_KEY, GH_PAT를 넣어 두세요. 방법은 README 참고.
 on:
   workflow_dispatch:
     inputs:
+      slot:
+        description: "받는 사람 자리 번호 (1 = 본인, 초대한 사람은 2번부터. 이미 쓰는 번호를 고르면 그 사람이 교체됨)"
+        required: true
+        type: choice
+        default: "2"
+        options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
       code:
         description: "카카오 동의 후 http://localhost/?code=... 주소의 code 값 (몇 분 안에 만료)"
         required: true
@@ -21,12 +28,16 @@ jobs:
           KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
           RIFTBOUND_NEW_REFRESH_FILE: ${{ runner.temp }}/new_refresh_token
           CODE: ${{ inputs.code }}
-        run: python3 riftbound_monitor.py --kakao-setup-ci "$CODE"
-      - name: Save KAKAO_REFRESH_TOKEN secret
+          SLOT: ${{ inputs.slot }}
+        run: python3 riftbound_monitor.py --kakao-setup-ci "$CODE" --slot "$SLOT"
+      - name: Save refresh token secret
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          SLOT: ${{ inputs.slot }}
+          BASE: ${{ runner.temp }}/new_refresh_token
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "::error::GH_PAT Secret이 없습니다."; exit 1; fi
-          gh secret set KAKAO_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "${{ runner.temp }}/new_refresh_token"
-          rm -f "${{ runner.temp }}/new_refresh_token"
-          echo "KAKAO_REFRESH_TOKEN 저장 완료"
+          if [ "$SLOT" = 1 ]; then f="$BASE"; name=KAKAO_REFRESH_TOKEN; else f="$BASE.$SLOT"; name="KAKAO_REFRESH_TOKEN_$SLOT"; fi
+          gh secret set "$name" --repo "$GITHUB_REPOSITORY" < "$f"
+          rm -f "$f"
+          echo "$name 저장 완료"

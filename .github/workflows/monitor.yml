@@ -34,6 +34,16 @@ jobs:
         env:
           KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
           KAKAO_REFRESH_TOKEN: ${{ secrets.KAKAO_REFRESH_TOKEN }}
+          # 함께 받는 사람 (Kakao setup 워크플로에서 자리 번호로 등록)
+          KAKAO_REFRESH_TOKEN_2: ${{ secrets.KAKAO_REFRESH_TOKEN_2 }}
+          KAKAO_REFRESH_TOKEN_3: ${{ secrets.KAKAO_REFRESH_TOKEN_3 }}
+          KAKAO_REFRESH_TOKEN_4: ${{ secrets.KAKAO_REFRESH_TOKEN_4 }}
+          KAKAO_REFRESH_TOKEN_5: ${{ secrets.KAKAO_REFRESH_TOKEN_5 }}
+          KAKAO_REFRESH_TOKEN_6: ${{ secrets.KAKAO_REFRESH_TOKEN_6 }}
+          KAKAO_REFRESH_TOKEN_7: ${{ secrets.KAKAO_REFRESH_TOKEN_7 }}
+          KAKAO_REFRESH_TOKEN_8: ${{ secrets.KAKAO_REFRESH_TOKEN_8 }}
+          KAKAO_REFRESH_TOKEN_9: ${{ secrets.KAKAO_REFRESH_TOKEN_9 }}
+          KAKAO_REFRESH_TOKEN_10: ${{ secrets.KAKAO_REFRESH_TOKEN_10 }}
           KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           RIFTBOUND_KAKAO_FILE: ${{ runner.temp }}/kakao.json
@@ -50,20 +60,22 @@ jobs:
           path: state.json
           key: state-v2-${{ github.run_id }}
 
-      - name: Save renewed Kakao refresh token
+      - name: Save renewed Kakao refresh tokens
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
-          NEW_TOKEN_FILE: ${{ runner.temp }}/new_refresh_token
+          BASE: ${{ runner.temp }}/new_refresh_token
         run: |
-          if [ -s "$NEW_TOKEN_FILE" ]; then
+          for slot in 1 2 3 4 5 6 7 8 9 10; do
+            if [ "$slot" = 1 ]; then f="$BASE"; name=KAKAO_REFRESH_TOKEN; else f="$BASE.$slot"; name="KAKAO_REFRESH_TOKEN_$slot"; fi
+            [ -s "$f" ] || continue
             if [ -z "$GH_TOKEN" ]; then
-              echo "::error::카카오 refresh token이 갱신됐지만 GH_PAT가 없어 저장하지 못했습니다. 한 달 안에 --kakao-login을 다시 하세요."
+              echo "::error::$slot번 카카오 토큰이 갱신됐지만 GH_PAT가 없어 저장하지 못했습니다."
               exit 1
             fi
-            gh secret set KAKAO_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "$NEW_TOKEN_FILE"
-            echo "KAKAO_REFRESH_TOKEN 갱신 완료"
-          fi
+            gh secret set "$name" --repo "$GITHUB_REPOSITORY" < "$f"
+            echo "$name 갱신 완료"
+          done
 
       - name: Start next run
         # 5분 넘게 돈 실행이 끝나면 다음 실행을 바로 시작 (금방 끝난 실행은 무한 반복을 막기 위해 제외)

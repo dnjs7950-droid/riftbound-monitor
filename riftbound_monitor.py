@@ -126,7 +126,24 @@ def kakao_login(rest_key, redirect_uri, secret=None):
     print(f"  KAKAO_REFRESH_TOKEN  = {tok['refresh_token']}")
 
 
-def kakao_setup_ci(code, redirect_uri):
+MAX_SLOTS = 10  # 카카오톡 받는 사람 자리 수 (1번은 저장소 주인)
+
+
+def slot_secret(slot):
+    return "KAKAO_REFRESH_TOKEN" if slot == 1 else f"KAKAO_REFRESH_TOKEN_{slot}"
+
+
+def _slot_path(base, slot):
+    return base if slot == 1 else f"{base}.{slot}"
+
+
+def kakao_slots():
+    """토큰이 등록된 자리 번호 목록."""
+    return [s for s in range(1, MAX_SLOTS + 1)
+            if os.path.exists(_slot_path(KAKAO_FILE, s)) or os.environ.get(slot_secret(s))]
+
+
+def kakao_setup_ci(code, redirect_uri, slot=1):
     """GitHub Actions 설정용: code로 토큰을 받아 refresh token은 파일로만 넘기고 테스트 메시지를 보냄."""
     data = {"grant_type": "authorization_code", "client_id": os.environ["KAKAO_REST_KEY"],
             "redirect_uri": redirect_uri, "code": code}
@@ -138,7 +155,7 @@ def kakao_setup_ci(code, redirect_uri):
         sys.exit(f"토큰 발급 실패 ({ex.code}): {ex.read().decode(errors='replace')}")
     for k in ("access_token", "refresh_token"):
         print(f"::add-mask::{tok[k]}")
-    with open(os.environ["RIFTBOUND_NEW_REFRESH_FILE"], "w") as f:
+    with open(_slot_path(os.environ["RIFTBOUND_NEW_REFRESH_FILE"], slot), "w") as f:
         f.write(tok["refresh_token"])
     template = {"object_type": "text", "text": "리프트바운드 대회 알림이 연결됐습니다.",
                 "button_title": "이벤트 보기",
@@ -146,25 +163,27 @@ def kakao_setup_ci(code, redirect_uri):
                          "mobile_web_url": "https://playriftbound.com/ko-KR/events"}}
     _post_form("https://kapi.kakao.com/v2/api/talk/memo/default/send",
                {"template_object": json.dumps(template, ensure_ascii=False)}, tok["access_token"])
-    print("토큰 발급 및 테스트 메시지 전송 완료")
+    print(f"{slot}번 자리 토큰 발급 및 테스트 메시지 전송 완료")
 
 
 def kakao_enabled():
-    return os.path.exists(KAKAO_FILE) or bool(os.environ.get("KAKAO_REFRESH_TOKEN"))
+    return bool(kakao_slots())
 
 
-def _kakao_load():
-    if os.path.exists(KAKAO_FILE):
-        return json.load(open(KAKAO_FILE))
-    if os.environ.get("KAKAO_REFRESH_TOKEN"):  # GitHub Actions: Secrets에서 읽고 매번 새로 발급
+def _kakao_load(slot):
+    path = _slot_path(KAKAO_FILE, slot)
+    if os.path.exists(path):
+        return json.load(open(path))
+    if os.environ.get(slot_secret(slot)):  # GitHub Actions: Secrets에서 읽고 처음 보낼 때 새로 발급
         return {"rest_key": os.environ["KAKAO_REST_KEY"],
-                "refresh_token": os.environ["KAKAO_REFRESH_TOKEN"],
+                "refresh_token": os.environ[slot_secret(slot)],
                 "client_secret": os.environ.get("KAKAO_CLIENT_SECRET") or None, "saved_at": 0}
-    raise RuntimeError("카카오 토큰이 없습니다. --kakao-login을 먼저 실행하세요.")
+    raise RuntimeError(f"{slot}번 자리 카카오 토큰이 없습니다.")
 
 
-def kakao_send(text, url):
-    tok = _kakao_load()
+def kakao_send(text, url, slot=1):
+    tok = _kakao_load(slot)
+    path = _slot_path(KAKAO_FILE, slot)
     # access token은 몇 시간이면 만료되므로 1시간 지나면 refresh token으로 갱신
     if time.time() - tok.get("saved_at", 0) > 3600:
         data = {"grant_type": "refresh_token", "client_id": tok["rest_key"],
@@ -174,43 +193,50 @@ def kakao_send(text, url):
         new = _post_form("https://kauth.kakao.com/oauth/token", data)
         # refresh token은 만료 1개월 전부터 새로 내려옴 -> Actions에서는 파일로 남겨 Secret을 갱신
         if new.get("refresh_token") and os.environ.get("RIFTBOUND_NEW_REFRESH_FILE"):
-            with open(os.environ["RIFTBOUND_NEW_REFRESH_FILE"], "w") as f:
+            with open(_slot_path(os.environ["RIFTBOUND_NEW_REFRESH_FILE"], slot), "w") as f:
                 f.write(new["refresh_token"])
         tok.update(new, saved_at=time.time())
-        with open(KAKAO_FILE, "w") as f:
+        with open(path, "w") as f:
             json.dump(tok, f)
-        os.chmod(KAKAO_FILE, 0o600)
+        os.chmod(path, 0o600)
     template = {"object_type": "text", "text": text[:200], "button_title": "신청하러 가기",
                 "link": {"web_url": url, "mobile_web_url": url}}
     _post_form("https://kapi.kakao.com/v2/api/talk/memo/default/send",
                {"template_object": json.dumps(template, ensure_ascii=False)}, tok["access_token"])
 
 
-def notify(msg, a, url=None):
-    """하나 이상의 채널로 전송했으면 True (채널이 없으면 출력만 하고 True)."""
-    print(msg, flush=True)
-    tried = delivered = 0
-    for name, on, fn in (
-        ("카카오톡", a.kakao, lambda: kakao_send(msg, url or "https://playriftbound.com/ko-KR/events")),
-        ("Discord", a.discord_webhook, lambda: urllib.request.urlopen(urllib.request.Request(
+def notify(msg, a, url=None, only=None):
+    """알림을 보내고, 네트워크 문제로 실패한 채널 이름 목록을 돌려줌 (다음 조회 때 그 채널만 다시 보냄).
+    only가 주어지면 그 채널에만 보냄. 토큰 오류 같은 HTTP 오류는 다시 보내지 않고 오류로 남김."""
+    url = url or "https://playriftbound.com/ko-KR/events"
+    channels = []
+    if a.kakao:
+        for slot in kakao_slots():
+            channels.append((f"kakao{slot}", f"카카오톡 {slot}번",
+                             lambda slot=slot: kakao_send(msg, url, slot)))
+    if a.discord_webhook:
+        channels.append(("discord", "Discord", lambda: urllib.request.urlopen(urllib.request.Request(
             a.discord_webhook, data=json.dumps({"content": msg[:1900]}).encode(),
-            headers={"content-type": "application/json", "user-agent": "riftbound-monitor"}), timeout=15)),
-        ("ntfy", a.ntfy_topic, lambda: urllib.request.urlopen(urllib.request.Request(
-            f"https://ntfy.sh/{a.ntfy_topic}", data=msg.encode(), headers={"Title": "Riftbound"}), timeout=15)),
-    ):
-        if not on:
+            headers={"content-type": "application/json", "user-agent": "riftbound-monitor"}), timeout=15)))
+    if a.ntfy_topic:
+        channels.append(("ntfy", "ntfy", lambda: urllib.request.urlopen(urllib.request.Request(
+            f"https://ntfy.sh/{a.ntfy_topic}", data=msg.encode(), headers={"Title": "Riftbound"}), timeout=15)))
+    if only is None:
+        print(msg, flush=True)
+    failed = []
+    for key, name, fn in channels:
+        if only is not None and key not in only:
             continue
-        tried += 1
         try:
             fn()
-            delivered += 1
         except urllib.error.HTTPError as ex:
             ERRORS.append(f"{name} 전송 실패: {ex}")
             print(ERRORS[-1], file=sys.stderr)
         except Exception as ex:
             NET_FAILS.append(f"{name} 전송 실패: {ex}")
             print(NET_FAILS[-1], file=sys.stderr)
-    return delivered > 0 or tried == 0
+            failed.append(key)
+    return failed
 
 
 def fmt(e, tag):
@@ -230,14 +256,23 @@ def run_once(a, state):
             state[e["id"]] = {"open": e["open"]}
         return state
     new = [e for e in events if e["id"] not in state]
-    print(f"{datetime.now(KST):%m/%d %H:%M} 조회: {len(events)}개 중 새 대회 {len(new)}개", flush=True)
+    retry = [e for e in events if state.get(e["id"], {}).get("pending")]
+    print(f"{datetime.now(KST):%m/%d %H:%M} 조회: {len(events)}개 중 새 대회 {len(new)}개"
+          + (f", 다시 보낼 대회 {len(retry)}개" if retry else ""), flush=True)
     for e in events:
         if e["id"] in state:
-            state[e["id"]] = {"open": e["open"]}
+            state[e["id"]]["open"] = e["open"]
     for e in new:
-        # 전송에 실패한 대회는 저장하지 않아 다음 조회 때 다시 보냄
-        if notify(fmt(e, "새 대회"), a, e["url"]):
-            state[e["id"]] = {"open": e["open"]}
+        failed = notify(fmt(e, "새 대회"), a, e["url"])
+        state[e["id"]] = {"open": e["open"], **({"pending": failed} if failed else {})}
+    for e in retry:
+        # 지난번에 네트워크 문제로 못 받은 사람에게만 다시 보냄
+        print(f"다시 보내기: {e['name']} -> {', '.join(state[e['id']]['pending'])}", flush=True)
+        failed = notify(fmt(e, "새 대회"), a, e["url"], only=state[e["id"]]["pending"])
+        if failed:
+            state[e["id"]]["pending"] = failed
+        else:
+            state[e["id"]].pop("pending")
     return state
 
 
@@ -262,16 +297,21 @@ def main():
     p.add_argument("--kakao-secret", default=os.environ.get("KAKAO_CLIENT_SECRET"))
     p.add_argument("--kakao-test", action="store_true", help="카카오톡 테스트 메시지 전송")
     p.add_argument("--kakao-setup-ci", metavar="CODE", help="(Actions 설정용) 인가 코드로 토큰 발급")
+    p.add_argument("--slot", type=int, default=1, help="--kakao-setup-ci와 함께: 받는 사람 자리 번호 (1~10)")
     a = p.parse_args()
 
     if a.kakao_setup_ci:
-        return kakao_setup_ci(a.kakao_setup_ci.strip(), "http://localhost")
+        if not 1 <= a.slot <= MAX_SLOTS:
+            sys.exit(f"자리 번호는 1~{MAX_SLOTS} 사이여야 합니다.")
+        return kakao_setup_ci(a.kakao_setup_ci.strip(), "http://localhost", a.slot)
     if a.kakao_login:
         return kakao_login(*a.kakao_login, secret=a.kakao_secret)
     if a.kakao is None:
         a.kakao = kakao_enabled()
     if a.kakao_test:
-        return kakao_send("리프트바운드 대회 알림 테스트입니다.", "https://playriftbound.com/ko-KR/events")
+        for slot in kakao_slots():
+            kakao_send("리프트바운드 대회 알림 테스트입니다.", "https://playriftbound.com/ko-KR/events", slot)
+        return
 
     state = json.load(open(a.state)) if os.path.exists(a.state) else {}
     started = time.time()
