@@ -227,6 +227,10 @@ def notify(msg, a, url=None, only=None):
     for key, name, fn in channels:
         if only is not None and key not in only:
             continue
+        if key.startswith("kakao") and any(f.startswith("카카오톡") for f in NET_FAILS):
+            # 이번 조회에서 카카오 연결이 이미 안 됐으면 사람마다 기다리지 않고 다음 조회 때 다시 보냄
+            failed.append(key)
+            continue
         try:
             fn()
         except urllib.error.HTTPError as ex:
